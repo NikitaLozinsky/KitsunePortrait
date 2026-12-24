@@ -56,6 +56,43 @@ namespace KitsunePortrait
         // регулируется слайдером прямо в окне мода.
         private static int _browserPage;
 
+        private static GUIStyle _browserLabelStyle;
+
+        /// <summary>
+        /// Сбрасывает буферы ввода полей портретов при загрузке сохранения или выключении
+        /// мода, чтобы после переключения сейва того же прохождения (с тем же UniqueId)
+        /// поля UMM не показывали устаревшие значения от предыдущего сейва.
+        /// </summary>
+        public static void ClearInputBuffers()
+        {
+            InputBuffers.Clear();
+            _browserOpenForKey = null;
+        }
+
+        private static List<UnitEntityData> CollectManagedKitsune()
+        {
+            var units = new List<UnitEntityData>();
+            var player = Game.Instance?.Player;
+            if (player == null) return units;
+
+            var seen = new HashSet<string>();
+
+            void AddFrom(IEnumerable<UnitEntityData> source)
+            {
+                if (source == null) return;
+                foreach (UnitEntityData unit in source)
+                {
+                    if (unit == null || !PortraitManager.IsKitsune(unit)) continue;
+                    if (string.IsNullOrEmpty(unit.UniqueId) || !seen.Add(unit.UniqueId)) continue;
+                    units.Add(unit);
+                }
+            }
+
+            AddFrom(player.Party);
+            AddFrom(player.RemoteCompanions);
+            return units;
+        }
+
         public static void OnGUI(UnityModManager.ModEntry modEntry)
         {
             _previewDecodesThisFrame = 0;
@@ -70,14 +107,13 @@ namespace KitsunePortrait
             GUILayout.Label(Localization.Get("Kitsune.ModUI.FallbackLine", PortraitManager.FallbackHumanPortraitId));
             GUILayout.Space(10);
 
-            var party = Game.Instance.Player.Party;
-            if (party == null || party.Count == 0) return;
+            var managedUnits = CollectManagedKitsune();
+            if (managedUnits.Count == 0) return;
 
             var activeKeys = new HashSet<string>();
 
-            foreach (UnitEntityData unit in party)
+            foreach (UnitEntityData unit in managedUnits)
             {
-                if (!PortraitManager.IsKitsune(unit)) continue;
 
                 string unitId = unit.UniqueId;
                 bool inHuman = PortraitManager.IsInHumanForm(unit);
@@ -230,13 +266,16 @@ namespace KitsunePortrait
 
                     DrawThumbnail(folderName);
 
-                    var labelStyle = new GUIStyle(GUI.skin.label)
+                    if (_browserLabelStyle == null)
                     {
-                        alignment = TextAnchor.MiddleCenter,
-                        fontSize = 10,
-                        wordWrap = true
-                    };
-                    GUILayout.Label(folderName, labelStyle, GUILayout.Width(BrowserThumbWidth), GUILayout.Height(32));
+                        _browserLabelStyle = new GUIStyle(GUI.skin.label)
+                        {
+                            alignment = TextAnchor.MiddleCenter,
+                            fontSize = 10,
+                            wordWrap = true
+                        };
+                    }
+                    GUILayout.Label(folderName, _browserLabelStyle, GUILayout.Width(BrowserThumbWidth), GUILayout.Height(32));
 
                     if (GUILayout.Button(Localization.Get("Kitsune.ModUI.BrowserSelectButton"), GUILayout.Width(BrowserThumbWidth)))
                     {

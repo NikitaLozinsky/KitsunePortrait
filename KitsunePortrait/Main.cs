@@ -56,16 +56,36 @@ namespace KitsunePortrait
                     _buffWatcher ??= new KitsuneBuffWatcher();
                     EventBus.Subscribe(_buffWatcher);
 
+                    // Если мод включили уже после того, как BlueprintsCache.Init отработал,
+                    // инициализируем спрайты и множества блупринтов иконок сразу здесь.
+                    KitsuneBuffIconPatch.EnsureInitialized();
+
                     // Мод могли включить не в главном меню, а уже посреди активной игры — сейв
                     // уже загружен до того, как применились патчи, и хук SaveManager.LoadRoutine
                     // (см. SaveLifecyclePatches) для него не сработает. Подстраховываемся: если
                     // сейчас есть активная игра, а CurrentSaveKey ещё не выставлен в этой сессии,
-                    // выставляем временный ключ по GameId прохождения (грубее, чем ключ
-                    // конкретного файла сейва, но не даёт панели мода остаться пустой до
-                    // следующей реальной загрузки/сохранения).
+                    // загружаем данные по GameId и активным кицунэ.
                     if (string.IsNullOrEmpty(Settings.CurrentSaveKey) && Game.Instance?.Player != null)
                     {
-                        Settings.LoadForSave(Game.Instance.Player.GameId);
+                        var player = Game.Instance.Player;
+                        var kitsuneIds = new System.Collections.Generic.List<string>();
+                        if (player.Party != null)
+                        {
+                            foreach (var u in player.Party)
+                            {
+                                if (PortraitManager.IsKitsune(u)) kitsuneIds.Add(u.UniqueId);
+                            }
+                        }
+                        if (player.RemoteCompanions != null)
+                        {
+                            foreach (var u in player.RemoteCompanions)
+                            {
+                                if (PortraitManager.IsKitsune(u)) kitsuneIds.Add(u.UniqueId);
+                            }
+                        }
+
+                        Settings.LoadForSave(player.GameId, player.GameId, kitsuneIds);
+                        ModUI.ClearInputBuffers();
                     }
 
                     Logger.Log("KitsunePortrait включен: Harmony-патчи и подписки применены.");
@@ -83,9 +103,9 @@ namespace KitsunePortrait
                     // GameObject в сцене при повторном включении мода без перезапуска игры.
                     KitsuneCharGenUIPatch.Cleanup();
 
-                    // Сбрасываем рантайм-кэш оригинальных лисьих портретов (см. комментарий
-                    // в PortraitManager.ClearRuntimeCaches) — некритично, но чисто.
+                    // Сбрасываем рантайм-кэш оригинальных лисьих портретов и буферы ввода UMM.
                     PortraitManager.ClearRuntimeCaches();
+                    ModUI.ClearInputBuffers();
 
                     IsKitsuneSelectedInCharGen = false;
                     SelectedFoxPortrait = string.Empty;

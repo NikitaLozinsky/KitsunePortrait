@@ -20,15 +20,38 @@ namespace KitsunePortrait
             return unit.Progression.Race.AssetGuidThreadSafe == Guids.KitsuneRace;
         }
 
+        public static bool IsHumanFormBuffGuid(string guid)
+        {
+            return guid == Guids.KitsuneHumanBuff
+                   || guid == Guids.NenioHumanBuff
+                   || guid == Guids.NenioSpecialHumanBuff;
+        }
+
         public static bool IsInHumanForm(UnitEntityData unit)
         {
             if (unit?.Buffs == null) return false;
             foreach (var buff in unit.Buffs)
             {
-                if (buff.Blueprint?.AssetGuidThreadSafe == Guids.KitsuneHumanBuff)
+                if (IsHumanFormBuffGuid(buff.Blueprint?.AssetGuidThreadSafe))
                     return true;
             }
             return false;
+        }
+
+        /// <summary>
+        /// Проверяет, существует ли портрет реально — как ванильный BlueprintPortrait
+        /// либо как существующая папка в Portraits/. Защищает от подстановки несуществующей
+        /// папки (вроде "KitsuneHumanDefault" или "CustomBase"), которая превращает портрет
+        /// персонажа в шаблонную заглушку BasePortraitSmall/BasePortraitMedium.
+        /// </summary>
+        public static bool PortraitExists(string portraitId)
+        {
+            if (string.IsNullOrEmpty(portraitId)) return false;
+
+            if (ResourcesLibrary.TryGetBlueprint<BlueprintPortrait>(portraitId) != null)
+                return true;
+
+            return CustomPortraitsManager.Instance.EnsureDirectory(portraitId, createNewIfNotExists: false);
         }
 
         /// <summary>
@@ -99,22 +122,37 @@ namespace KitsunePortrait
 
             if (inHumanForm)
             {
-                // Запоминаем текущий (лисий) портрет для старых сохранений
-                if (!OriginalFoxPortraits.ContainsKey(unitId) && unit.UISettings?.Portrait != null)
+                // Запоминаем текущий (лисий) портрет для старых сохранений без сохранённого FoxPortrait,
+                // не перезаписывая кэш уже применённым портретом человеческой формы.
+                if (string.IsNullOrEmpty(savedPair?.FoxPortrait) && !OriginalFoxPortraits.ContainsKey(unitId) && unit.UISettings?.Portrait != null)
                 {
                     string currentPortraitId = GetPortraitId(unit);
-                    if (!string.IsNullOrEmpty(currentPortraitId))
+                    if (!string.IsNullOrEmpty(currentPortraitId) && currentPortraitId != savedPair?.HumanPortrait)
                     {
                         OriginalFoxPortraits[unitId] = currentPortraitId;
                         Main.Logger?.Log($"[KitsunePortrait] Запомнили оригинальный портрет лисы для {unit.CharacterName}: '{OriginalFoxPortraits[unitId]}'");
                     }
                 }
 
-                string humanId = !string.IsNullOrEmpty(savedPair?.HumanPortrait)
-                    ? savedPair.HumanPortrait
-                    : FallbackHumanPortraitId;
+                string configuredHuman = savedPair?.HumanPortrait;
+                bool hasConfiguredHuman = !string.IsNullOrEmpty(configuredHuman)
+                                          && configuredHuman != CharGenState.DefaultHumanPlaceholderId;
 
-                ApplyPortrait(unit, humanId);
+                string humanId = hasConfiguredHuman
+                    ? configuredHuman
+                    : (PortraitExists(FallbackHumanPortraitId) ? FallbackHumanPortraitId : null);
+
+                if (!string.IsNullOrEmpty(humanId))
+                {
+                    if (PortraitExists(humanId))
+                    {
+                        ApplyPortrait(unit, humanId);
+                    }
+                    else
+                    {
+                        Main.Logger?.Log($"[KitsunePortrait] Портрет человеческой формы '{humanId}' для {unit.CharacterName} не найден — оставляем текущий портрет.");
+                    }
+                }
             }
             else
             {
@@ -124,7 +162,14 @@ namespace KitsunePortrait
 
                 if (!string.IsNullOrEmpty(foxId))
                 {
-                    ApplyPortrait(unit, foxId);
+                    if (PortraitExists(foxId))
+                    {
+                        ApplyPortrait(unit, foxId);
+                    }
+                    else
+                    {
+                        Main.Logger?.Log($"[KitsunePortrait] Портрет лисьей формы '{foxId}' для {unit.CharacterName} не найден — оставляем текущий портрет.");
+                    }
                 }
             }
         }

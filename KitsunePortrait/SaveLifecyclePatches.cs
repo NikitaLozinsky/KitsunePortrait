@@ -9,25 +9,26 @@ namespace KitsunePortrait
 {
     /// <summary>
     /// Привязывает кэш портретов (Main.Settings.CharacterPortraits) к конкретному файлу
-    /// сохранения, а не держит его глобальным между сейвами. Без этого: если поменять
-    /// портреты через UMM (что сразу пишет в Main.Settings и на диск), но не сохранить саму
-    /// игру, а затем загрузить старый/другой сейв — в памяти оставались новые портреты из
-    /// UMM вместо тех, что реально были актуальны для загружаемого сейва (то же самое — при
-    /// повторном визите в респек). Хук на SaveManager.LoadRoutine — единственная точка,
-    /// через которую проходит абсолютно любая загрузка (обычная, quickload, автосейв,
-    /// главное меню), поэтому кэш пересобирается именно здесь, а не через
-    /// UnitEntityData.OnAreaDidLoad/IAreaActivationHandler — те срабатывают при ЛЮБОМ переходе
-    /// между локациями, не только при загрузке сейва, и не годятся как признак "это именно
-    /// загрузка сохранения".
+    /// сохранения.
+    ///
+    /// ВАЖНО ПРО ПЕРЕЗАПИСЬ СЛОТОВ В WOTR (SaveManager.SaveRoutine):
+    /// При перезаписи существующего сейва (ротация QuickSave/AutoSave или перезапись ручного
+    /// слота) SaveRoutine создаёт временный new SaveInfo с пустым FolderName, вызывает
+    /// PrepareSave(newSaveInfo) (которая выдаёт временное свободное имя, например Quick_4.zks),
+    /// а затем в SerializeAndSaveThread переименовывает готовый файл обратно в
+    /// originalSave.FolderName (например Quick_1.zks). Поэтому хук только на PrepareSave
+    /// записывал данные под фантомным именем Quick_4.zks, которого никогда не было на диске,
+    /// а реальный слот Quick_1.zks оставался без записи.
+    ///
+    /// Решение: оборачиваем SaveRoutine, сохраняем originalSave.FolderName (если слот уже
+    /// существовал на диске) и передаём его в PrepareSavePatch строго на время шага MoveNext(),
+    /// чтобы в Settings.xml всегда писалось итоговое имя файла сохранения.
     /// </summary>
     public static class SaveLifecyclePatches
     {
-        /// <summary>
-        /// LoadRoutine/SaveRoutine — coroutine-методы (IEnumerator&lt;object&gt;). Обычный
-        /// Postfix сработал бы только в момент СОЗДАНИЯ enumerator'а, а не по завершении
-        /// загрузки/сохранения — поэтому оборачиваем реальный __result в свой enumerator,
-        /// который прокачивает оригинальный до конца и только затем выполняет свою логику.
-        /// </summary>
+        private static string _activeOverwriteFolderName;
+        private static bool _prepareSaveHandled;
+
         private static IEnumerator<object> WrapWithCallback(IEnumerator<object> original, Action callback)
         {
             while (original.MoveNext())
@@ -38,16 +39,61 @@ namespace KitsunePortrait
             callback();
         }
 
-        private static string GetSaveKey(SaveInfo saveInfo)
+        private static IEnumerator<object> WrapSaveRoutine(IEnumerator<object> original, string overwriteFolderName)
         {
+            bool consumed = false;
+            try
+            {
+                while (true)
+                {
+                    if (!consumed)
+                    {
+                        _activeOverwriteFolderName = overwriteFolderName;
+                        _prepareSaveHandled = false;
+                    }
+
+                    bool hasNext;
+                    try
+                    {
+                        hasNext = original.MoveNext();
+                    }
+                    finally
+                    {
+                        if (!consumed && _prepareSaveHandled)
+                        {
+                            consumed = true;
+                        }
+
+                        _activeOverwriteFolderName = null;
+                        _prepareSaveHandled = false;
+                    }
+
+                    if (!hasNext)
+                    {
+                        yield break;
+                    }
+
+                    yield return original.Current;
+                }
+            }
+            finally
+            {
+                _activeOverwriteFolderName = null;
+                _prepareSaveHandled = false;
+            }
+        }
+
+        private static string GetSaveKey(SaveInfo saveInfo, string overrideFolderName = null)
+        {
+            if (!string.IsNullOrEmpty(overrideFolderName))
+                return Settings.NormalizeSaveKey(overrideFolderName);
+
             if (saveInfo == null) return null;
 
-            // FolderName — путь к конкретному файлу сохранения (уникален на слот, стабилен при
-            // повторных сохранениях в тот же слот). GameId — более грубый, привязан ко всему
-            // прохождению целиком; используется только как запасной вариант, пока у сейва ещё
-            // нет файла на диске (см. SaveManager.PrepareSave/IsActuallySaved).
-            if (!string.IsNullOrEmpty(saveInfo.FolderName)) return saveInfo.FolderName;
-            return saveInfo.GameId;
+            if (!string.IsNullOrEmpty(saveInfo.FolderName))
+                return Settings.NormalizeSaveKey(saveInfo.FolderName);
+
+            return Settings.NormalizeSaveKey(saveInfo.GameId);
         }
 
         [HarmonyPatch(typeof(SaveManager), nameof(SaveManager.LoadRoutine))]
@@ -60,23 +106,59 @@ namespace KitsunePortrait
             }
         }
 
-        /// <summary>
-        /// Именно PrepareSave, а не SaveRoutine. SaveRoutine ВНУТРИ СЕБЯ пересоздаёт локальную
-        /// переменную saveInfo как новый объект SaveInfo (копирует только Type/Name) и вызывает
-        /// PrepareSave уже на НЕЙ — тот самый объект, что реально получает FolderName и
-        /// сохраняется. Постфикс на SaveRoutine видел бы только исходный (внешний) параметр,
-        /// который эту подмену не переживает — FolderName на нём так и остаётся пустым.
-        /// PrepareSave — обычный (не coroutine) метод, и его параметр save — это как раз
-        /// тот самый пересозданный объект, уже с корректно проставленным FolderName.
-        /// </summary>
+        [HarmonyPatch(typeof(SaveManager), nameof(SaveManager.SaveRoutine))]
+        public static class SaveRoutinePatch
+        {
+            [HarmonyPostfix]
+            public static void Postfix(SaveInfo saveInfo, ref IEnumerator<object> __result)
+            {
+                if (__result == null) return;
+
+                string overwriteFolderName = (saveInfo != null && saveInfo.IsActuallySaved)
+                    ? saveInfo.FolderName
+                    : null;
+
+                __result = WrapSaveRoutine(__result, overwriteFolderName);
+            }
+        }
+
         [HarmonyPatch(typeof(SaveManager), nameof(SaveManager.PrepareSave))]
         public static class PrepareSavePatch
         {
             [HarmonyPostfix]
             public static void Postfix(SaveInfo save)
             {
-                OnSaveCompleted(save);
+                string overwriteFolderName = _activeOverwriteFolderName;
+                _prepareSaveHandled = true;
+                _activeOverwriteFolderName = null;
+
+                OnSaveCompleted(save, overwriteFolderName);
             }
+        }
+
+        private static List<UnitEntityData> CollectAllKitsune()
+        {
+            var result = new List<UnitEntityData>();
+            var player = Game.Instance?.Player;
+            if (player == null) return result;
+
+            var seen = new HashSet<string>();
+
+            void AddFrom(IEnumerable<UnitEntityData> units)
+            {
+                if (units == null) return;
+                foreach (var unit in units)
+                {
+                    if (unit == null || !PortraitManager.IsKitsune(unit)) continue;
+                    string id = PortraitManager.ResolveStorageUnit(unit)?.UniqueId;
+                    if (string.IsNullOrEmpty(id) || !seen.Add(id)) continue;
+                    result.Add(unit);
+                }
+            }
+
+            AddFrom(player.Party);
+            AddFrom(player.RemoteCompanions);
+            return result;
         }
 
         private static void OnLoadCompleted(SaveInfo saveInfo)
@@ -86,22 +168,27 @@ namespace KitsunePortrait
                 string saveKey = GetSaveKey(saveInfo);
                 if (string.IsNullOrEmpty(saveKey)) return;
 
-                // Полный сброс — забываем всё, что было в памяти (в т.ч. несохранённые правки
-                // через UMM/CharGen для другого сейва), и перечитываем только то, что реально
-                // сохранено для этого конкретного файла.
-                Main.Settings.LoadForSave(saveKey);
-                PortraitManager.ClearRuntimeCaches();
+                string gameId = saveInfo?.GameId ?? Game.Instance?.Player?.GameId ?? string.Empty;
 
-                var party = Game.Instance?.Player?.Party;
-                if (party != null)
+                var kitsuneUnits = CollectAllKitsune();
+                var kitsuneIds = new List<string>(kitsuneUnits.Count);
+                foreach (var unit in kitsuneUnits)
                 {
-                    foreach (UnitEntityData unit in party)
-                    {
-                        PortraitManager.UpdatePortrait(unit);
-                    }
+                    kitsuneIds.Add(PortraitManager.ResolveStorageUnit(unit).UniqueId);
                 }
 
-                Main.Logger?.Log($"[KitsunePortrait] Сейв загружен, кэш портретов синхронизирован ('{saveKey}').");
+                // Полный сброс кэшей в памяти и буферов ввода UMM, затем загрузка строго
+                // для этого сейва (с безопасным фолбэком на GameId / историю персонажа).
+                Main.Settings.LoadForSave(saveKey, gameId, kitsuneIds);
+                PortraitManager.ClearRuntimeCaches();
+                ModUI.ClearInputBuffers();
+
+                foreach (UnitEntityData unit in kitsuneUnits)
+                {
+                    PortraitManager.UpdatePortrait(unit);
+                }
+
+                Main.Logger?.Log($"[KitsunePortrait] Сейв загружен, кэш портретов синхронизирован ('{saveKey}', GameId='{gameId}', записей={Main.Settings.CharacterPortraits.Count}).");
             }
             catch (Exception ex)
             {
@@ -109,21 +196,20 @@ namespace KitsunePortrait
             }
         }
 
-        private static void OnSaveCompleted(SaveInfo saveInfo)
+        private static void OnSaveCompleted(SaveInfo saveInfo, string overwriteFolderName)
         {
             try
             {
-                string saveKey = GetSaveKey(saveInfo);
+                string saveKey = GetSaveKey(saveInfo, overwriteFolderName);
                 if (string.IsNullOrEmpty(saveKey)) return;
 
-                // Это ЕДИНСТВЕННОЕ место, где текущее состояние CharacterPortraits разрешено
-                // переноситься в постоянную (на диске) запись сейва — потому что это единственное
-                // место, где ИГРА САМА реально пишет сейв на диск. SyncCurrentSaveAndFlush
-                // перезаписывает запись ИМЕННО под saveKey (текущий слот — тот же при обычном
-                // пересохранении, новый при "Сохранить как"/первом сейве новой игры), остальные
-                // сейвы не трогает.
+                string gameId = saveInfo?.GameId ?? Game.Instance?.Player?.GameId ?? string.Empty;
+
                 Main.Settings.CurrentSaveKey = saveKey;
+                Main.Settings.CurrentGameId = gameId;
                 Main.Settings.SyncCurrentSaveAndFlush(Main.ModEntry);
+
+                Main.Logger?.Log($"[KitsunePortrait] Портреты сохранены под ключом '{saveKey}' (перезапись={!string.IsNullOrEmpty(overwriteFolderName)}, записей={Main.Settings.CharacterPortraits.Count}).");
             }
             catch (Exception ex)
             {

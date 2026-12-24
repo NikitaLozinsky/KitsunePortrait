@@ -17,7 +17,7 @@ namespace KitsunePortrait
 
         private void CheckAndApply(Buff buff)
         {
-            if (buff?.Blueprint?.AssetGuidThreadSafe == Guids.KitsuneHumanBuff)
+            if (PortraitManager.IsHumanFormBuffGuid(buff?.Blueprint?.AssetGuidThreadSafe))
             {
                 Main.Logger?.Log($"[KitsunePortrait] Изменение формы у {buff.Owner?.CharacterName}");
                 PortraitManager.UpdatePortrait(buff.Owner);

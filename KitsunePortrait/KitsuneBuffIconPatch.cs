@@ -17,6 +17,7 @@ namespace KitsunePortrait
 
         private static Sprite _foxIcon;
         private static Sprite _humanIcon;
+        private static bool _initialized;
 
         // Разные Кицунэ в игре используют РАЗНЫЕ блупринты баффа/способности смены формы —
         // общий для playable-расы и отдельные, свои собственные у Ненио (подтверждено дампом
@@ -25,36 +26,52 @@ namespace KitsunePortrait
         private static readonly HashSet<BlueprintScriptableObject> HumanFormBuffBlueprints = new HashSet<BlueprintScriptableObject>();
         private static readonly HashSet<BlueprintScriptableObject> ChangeShapeAbilityBlueprints = new HashSet<BlueprintScriptableObject>();
 
+        /// <summary>
+        /// Загружает спрайты и кэширует блупринты смены формы. Вызывается как из
+        /// BlueprintsCache.Init, так и из Main.OnToggle(true) — чтобы включение мода
+        /// «на лету» уже после старта игры тоже подменяло иконки без перезапуска.
+        /// </summary>
+        public static void EnsureInitialized(bool force = false)
+        {
+            if (_initialized && !force) return;
+
+            if (_foxIcon == null) _foxIcon = Assets.LoadCustomSprite(AssetFoxIcon);
+            if (_humanIcon == null) _humanIcon = Assets.LoadCustomSprite(AssetHumanIcon);
+
+            if (ResourcesLibrary.BlueprintsCache == null) return;
+
+            HumanFormBuffBlueprints.Clear();
+            AddBlueprint(HumanFormBuffBlueprints, Guids.KitsuneHumanBuff);
+            AddBlueprint(HumanFormBuffBlueprints, Guids.NenioHumanBuff);
+            AddBlueprint(HumanFormBuffBlueprints, Guids.NenioSpecialHumanBuff);
+
+            ChangeShapeAbilityBlueprints.Clear();
+            AddBlueprint(ChangeShapeAbilityBlueprints, Guids.KitsuneChangeShapeAbility);
+            AddBlueprint(ChangeShapeAbilityBlueprints, Guids.NenioChangeShapeAbility);
+
+            _initialized = HumanFormBuffBlueprints.Count > 0 || ChangeShapeAbilityBlueprints.Count > 0;
+        }
+
+        private static void AddBlueprint(HashSet<BlueprintScriptableObject> set, string guid)
+        {
+            var blueprint = ResourcesLibrary.TryGetBlueprint<BlueprintScriptableObject>(guid);
+            if (blueprint != null)
+            {
+                set.Add(blueprint);
+            }
+            else
+            {
+                Main.Logger?.Log($"[KitsuneBuffIconPatch] Блупринт не найден по GUID '{guid}' — иконка для него подменяться не будет.");
+            }
+        }
+
         [HarmonyPatch(typeof(BlueprintsCache), nameof(BlueprintsCache.Init))]
         public static class BlueprintsCache_Init_Patch
         {
             [HarmonyPostfix]
             public static void Postfix()
             {
-                _foxIcon = Assets.LoadCustomSprite(AssetFoxIcon);
-                _humanIcon = Assets.LoadCustomSprite(AssetHumanIcon);
-
-                HumanFormBuffBlueprints.Clear();
-                AddBlueprint(HumanFormBuffBlueprints, Guids.KitsuneHumanBuff);
-                AddBlueprint(HumanFormBuffBlueprints, Guids.NenioHumanBuff);
-                AddBlueprint(HumanFormBuffBlueprints, Guids.NenioSpecialHumanBuff);
-
-                ChangeShapeAbilityBlueprints.Clear();
-                AddBlueprint(ChangeShapeAbilityBlueprints, Guids.KitsuneChangeShapeAbility);
-                AddBlueprint(ChangeShapeAbilityBlueprints, Guids.NenioChangeShapeAbility);
-            }
-
-            private static void AddBlueprint(HashSet<BlueprintScriptableObject> set, string guid)
-            {
-                var blueprint = ResourcesLibrary.TryGetBlueprint<BlueprintScriptableObject>(guid);
-                if (blueprint != null)
-                {
-                    set.Add(blueprint);
-                }
-                else
-                {
-                    Main.Logger?.Log($"[KitsuneBuffIconPatch] Блупринт не найден по GUID '{guid}' — иконка для него подменяться не будет.");
-                }
+                EnsureInitialized(force: true);
             }
         }
 
