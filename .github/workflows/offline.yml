@@ -1,0 +1,46 @@
+name: Offline checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate manifests, localization and assets
+        shell: pwsh
+        run: |
+          $info = Get-Content 'KitsunePortrait/Info.json' -Raw | ConvertFrom-Json
+          $repo = Get-Content 'Repository.json' -Raw | ConvertFrom-Json
+          $loc  = Get-Content 'KitsunePortrait/Locales/Localization.json' -Raw | ConvertFrom-Json
+
+          if ([string]::IsNullOrWhiteSpace($info.Id) -or [string]::IsNullOrWhiteSpace($info.Version)) {
+            throw 'Info.json missing Id or Version'
+          }
+          $rel = $repo.Releases | Where-Object { $_.Id -eq $info.Id } | Select-Object -First 1
+          if (-not $rel -or $rel.Version -ne $info.Version) {
+            throw "Version mismatch: Info.json=$($info.Version), Repository.json=$($rel.Version)"
+          }
+          if (-not $loc.LocalizedStrings -or $loc.LocalizedStrings.Count -eq 0) {
+            throw 'Localization.json has no LocalizedStrings'
+          }
+          foreach ($entry in $loc.LocalizedStrings) {
+            if ([string]::IsNullOrWhiteSpace($entry.Key) -or [string]::IsNullOrWhiteSpace($entry.enGB) -or [string]::IsNullOrWhiteSpace($entry.ruRU)) {
+              throw "Incomplete localization entry: $($entry.Key)"
+            }
+          }
+          $requiredAssets = @(
+            'KitsunePortrait/Assets/dual_rama.png',
+            'KitsunePortrait/Assets/rama_origin.png',
+            'KitsunePortrait/Assets/icon_form_metamorphose(fox).png',
+            'KitsunePortrait/Assets/icon_form_metamorphose(human).png'
+          )
+          foreach ($asset in $requiredAssets) {
+            if (!(Test-Path $asset)) { throw "Missing asset: $asset" }
+          }
+          Write-Output "OK: $($info.Id) v$($info.Version), $($loc.LocalizedStrings.Count) localization keys, $($requiredAssets.Count) assets."

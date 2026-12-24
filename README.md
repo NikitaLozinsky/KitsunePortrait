@@ -12,6 +12,8 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/NikitaLozinsky/KitsunePortrait/actions/workflows/offline.yml"><img src="https://github.com/NikitaLozinsky/KitsunePortrait/actions/workflows/offline.yml/badge.svg?branch=main" alt="Offline checks"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3F826B?style=flat-square" alt="MIT"></a>
   <a href="https://github.com/NikitaLozinsky/KitsunePortrait/releases/tag/v0.1.8"><img src="https://img.shields.io/badge/Release-v0.1.8-C69A54?style=flat-square" alt="Release v0.1.8"></a>
   <a href="https://www.nexusmods.com/pathfinderwrathoftherighteous/mods/1151?tab=files"><img src="https://img.shields.io/badge/Nexus%20Mods-1151-DA8E35?style=flat-square&logo=nexusmods&logoColor=white" alt="Nexus Mods"></a>
   <a href="https://github.com/NikitaLozinsky/KitsunePortrait/stargazers"><img src="https://img.shields.io/github/stars/NikitaLozinsky/KitsunePortrait?style=flat-square&color=C69A54" alt="GitHub stars"></a>
